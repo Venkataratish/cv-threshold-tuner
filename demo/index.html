@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CV Threshold Tuner — Live Demo | Venkata Ratish</title>
+<meta name="description" content="Move the confidence threshold and watch detections, precision, recall and F1 change. A small public v1 by Venkata Ratish on a fictional sample scene.">
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; background:#07181a; color:#f2f2f2; }
+  .wrap { max-width:940px; margin:0 auto; padding:40px 20px 60px; }
+  .eyebrow { color:#ff7a00; font-weight:700; letter-spacing:.14em; font-size:13px; }
+  h1 { font-size:42px; margin:10px 0 8px; line-height:1.1; }
+  .sub { color:#c9d4d4; font-size:17px; line-height:1.55; max-width:680px; }
+  .card { background:#0d2225; border:1px solid #1d3a3e; border-radius:16px; padding:22px; margin-top:24px; }
+  canvas { width:100%; height:auto; border-radius:12px; background:#123035; display:block; }
+  label { display:block; font-size:13px; font-weight:700; letter-spacing:.06em; color:#ffb066; margin:18px 0 6px; }
+  input[type=range] { width:100%; }
+  .val { color:#fff; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:18px; }
+  @media (max-width:640px){ .stats{grid-template-columns:repeat(2,1fr);} h1{font-size:32px;} }
+  .stat { background:#0a1b1e; border:1px solid #1d3a3e; border-radius:12px; padding:14px; }
+  .stat b { display:block; font-size:26px; }
+  .stat span { color:#9fb3b5; font-size:13px; }
+  .verdict { margin-top:16px; line-height:1.6; color:#e6eeee; }
+  .note { color:#93a7a9; font-size:14px; line-height:1.6; margin-top:18px; }
+  .links { margin-top:26px; display:flex; gap:12px; flex-wrap:wrap; }
+  .links a { background:#fff; color:#07181a; text-decoration:none; font-weight:800; border-radius:999px; padding:11px 20px; font-size:14px; }
+  .links a.ghost { background:transparent; color:#f2f2f2; border:1px solid #33565b; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="eyebrow">COMPUTER VISION &bull; PYTHON &bull; LIVE DEMO</div>
+  <h1>CV Threshold Tuner</h1>
+  <p class="sub">Every detection model gives a confidence score. Someone still has to
+  pick the cut-off. Drag the slider and watch which boxes stay, which real objects
+  get missed, and how the scores move.</p>
+
+  <div class="card">
+    <canvas id="scene" width="920" height="430"></canvas>
+    <label for="thresh">CONFIDENCE THRESHOLD: <span class="val" id="threshVal">0.50</span></label>
+    <input type="range" id="thresh" min="0" max="100" step="1" value="50">
+    <div class="stats">
+      <div class="stat"><b id="kept">-</b><span>boxes kept</span></div>
+      <div class="stat"><b id="precision">-</b><span>precision</span></div>
+      <div class="stat"><b id="recall">-</b><span>recall</span></div>
+      <div class="stat"><b id="f1">-</b><span>F1</span></div>
+    </div>
+    <p class="verdict" id="verdict"></p>
+  </div>
+
+  <p class="note">Honest scope: this is my public v1. The scene is fictional boxes I made
+  up by hand to test the maths, not output from a real model and not a benchmark.
+  Green boxes match a real object, orange boxes are wrong or duplicates, and grey
+  dashed boxes are real objects the threshold dropped. The Python version has 12 tests
+  and the same rules.</p>
+
+  <div class="links">
+    <a href="https://github.com/Venkataratish/cv-threshold-tuner">SEE THE CODE</a>
+    <a class="ghost" href="https://venkataratish.github.io/">MY PORTFOLIO</a>
+  </div>
+</div>
+
+<script>
+// Same sample and same rules as the Python version in src/threshold_tuner/tuner.py
+var TRUTH = [
+  {label:"person", box:[60,120,150,340]}, {label:"person", box:[300,140,385,350]},
+  {label:"car", box:[430,210,640,350]}, {label:"dog", box:[180,290,270,370]},
+  {label:"bicycle", box:[660,250,800,370]}
+];
+var DETS = [
+  {label:"person", conf:0.94, box:[62,118,152,342]},
+  {label:"person", conf:0.88, box:[298,142,388,352]},
+  {label:"car", conf:0.91, box:[428,208,642,352]},
+  {label:"dog", conf:0.67, box:[182,292,268,368]},
+  {label:"bicycle", conf:0.58, box:[655,255,805,368]},
+  {label:"person", conf:0.52, box:[70,130,145,330]},
+  {label:"cat", conf:0.44, box:[500,300,560,360]},
+  {label:"car", conf:0.36, box:[100,60,220,140]},
+  {label:"dog", conf:0.29, box:[700,90,770,150]},
+  {label:"person", conf:0.21, box:[820,180,880,320]}
+];
+
+function iou(a, b) {
+  var l = Math.max(a[0], b[0]), t = Math.max(a[1], b[1]);
+  var r = Math.min(a[2], b[2]), bo = Math.min(a[3], b[3]);
+  if (r <= l || bo <= t) return 0;
+  var overlap = (r - l) * (bo - t);
+  var union = (a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - overlap;
+  return union ? overlap / union : 0;
+}
+
+function score(threshold) {
+  var kept = DETS.filter(function(d){ return d.conf >= threshold; })
+                 .sort(function(a,b){ return b.conf - a.conf; });
+  var matched = {}, tp = 0;
+  kept.forEach(function(d){
+    d.right = false;
+    var best = -1, bestIou = 0.5;
+    TRUTH.forEach(function(t, i){
+      if (matched[i] || t.label !== d.label) return;
+      var v = iou(d.box, t.box);
+      if (v >= bestIou) { best = i; bestIou = v; }
+    });
+    if (best >= 0) { matched[best] = true; d.right = true; tp++; }
+  });
+  var precision = kept.length ? tp / kept.length : 0;
+  var recall = tp / TRUTH.length;
+  var f1 = (precision + recall) ? 2 * precision * recall / (precision + recall) : 0;
+  return {kept: kept, tp: tp, fp: kept.length - tp, fn: TRUTH.length - tp,
+          matched: matched, precision: precision, recall: recall, f1: f1};
+}
+
+function draw(threshold) {
+  var s = score(threshold);
+  var cv = document.getElementById("scene"), ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = "#16404a"; ctx.fillRect(0, 0, cv.width, 300);      // sky-ish
+  ctx.fillStyle = "#0e2b30"; ctx.fillRect(0, 300, cv.width, 130);    // ground
+  ctx.fillStyle = "rgba(255,255,255,.55)";
+  ctx.font = "13px sans-serif";
+  ctx.fillText("fictional sample scene, boxes drawn by hand", 16, 24);
+
+  TRUTH.forEach(function(t, i){
+    if (s.matched[i]) return;
+    ctx.strokeStyle = "rgba(220,220,220,.7)"; ctx.setLineDash([6,5]); ctx.lineWidth = 2;
+    ctx.strokeRect(t.box[0], t.box[1], t.box[2]-t.box[0], t.box[3]-t.box[1]);
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(220,220,220,.85)";
+    ctx.fillText("missed " + t.label, t.box[0], t.box[1] - 6);
+  });
+  s.kept.forEach(function(d){
+    ctx.strokeStyle = d.right ? "#3ddc84" : "#ff7a00"; ctx.lineWidth = 3;
+    ctx.strokeRect(d.box[0], d.box[1], d.box[2]-d.box[0], d.box[3]-d.box[1]);
+    ctx.fillStyle = d.right ? "#3ddc84" : "#ff7a00";
+    ctx.font = "bold 14px sans-serif";
+    ctx.fillText(d.label + " " + d.conf.toFixed(2), d.box[0], d.box[1] - 6);
+  });
+
+  document.getElementById("threshVal").textContent = threshold.toFixed(2);
+  document.getElementById("kept").textContent = s.kept.length;
+  document.getElementById("precision").textContent = s.precision.toFixed(2);
+  document.getElementById("recall").textContent = s.recall.toFixed(2);
+  document.getElementById("f1").textContent = s.f1.toFixed(2);
+  var msg;
+  if (s.fp === 0 && s.fn === 0) msg = "Clean cut on this sample. Every real object kept, no junk boxes.";
+  else if (s.fn > 0 && s.fp === 0) msg = "Too strict here. " + s.fn + " real object(s) dropped, no junk kept.";
+  else if (s.fp > 0 && s.fn === 0) msg = "Too loose here. All real objects kept, but " + s.fp + " wrong or duplicate box(es) came with them.";
+  else msg = s.fn + " real object(s) missed and " + s.fp + " wrong box(es) kept. Worst of both.";
+  document.getElementById("verdict").textContent = msg;
+}
+
+var slider = document.getElementById("thresh");
+slider.addEventListener("input", function(){ draw(slider.value / 100); });
+draw(0.5);
+</script>
+</body>
+</html>
